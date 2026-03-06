@@ -3,6 +3,8 @@ import StateManager from "@designcombo/state";
 import useStore from "../store/use-store";
 import { IAudio, ITrackItem, IVideo } from "@designcombo/types";
 import { audioDataManager } from "../player/lib/audio-data";
+import Video from "../timeline/items/video";
+import Audio from "../timeline/items/audio";
 
 // Global registry to prevent duplicate subscriptions
 const subscriptionRegistry = new WeakMap<StateManager, Set<string>>();
@@ -10,6 +12,7 @@ const subscriptionRegistry = new WeakMap<StateManager, Set<string>>();
 export const useStateManagerEvents = (stateManager: StateManager) => {
   const { setState } = useStore();
   const isSubscribedRef = useRef(false);
+  const prevPlaybackRatesRef = useRef<Record<string, number>>({});
 
   // Handle track item updates
   const handleTrackItemUpdate = useCallback(() => {
@@ -26,6 +29,48 @@ export const useStateManagerEvents = (stateManager: StateManager) => {
     audioDataManager.validateUpdateItems(
       filterTrakcItems as (ITrackItem & (IVideo | IAudio))[]
     );
+
+    // Detect playbackRate changes and refresh affected timeline items.
+    // The timeline library calls onScale() before updating item widths,
+    // so the filmstrip/waveform recalculation uses stale dimensions.
+    // We call onScale() again after the library has finished processing.
+    const prevRates = prevPlaybackRatesRef.current;
+    const changedIds: string[] = [];
+    for (const item of filterTrakcItems) {
+      const prevRate = prevRates[item.id] ?? 1;
+      const currentRate = (item as ITrackItem).playbackRate ?? 1;
+      if (prevRate !== currentRate) {
+        changedIds.push(item.id);
+      }
+    }
+
+    // Update stored playback rates
+    const newRates: Record<string, number> = {};
+    for (const item of filterTrakcItems) {
+      newRates[item.id] = (item as ITrackItem).playbackRate ?? 1;
+    }
+    prevPlaybackRatesRef.current = newRates;
+
+    // If playback rates changed, refresh timeline items after the library
+    // has finished updating item coordinates
+    if (changedIds.length > 0) {
+      const timeline = useStore.getState().timeline;
+      if (timeline) {
+        requestAnimationFrame(() => {
+          const objects = timeline.getObjects();
+          for (const obj of objects) {
+            if (
+              (obj instanceof Video || obj instanceof Audio) &&
+              changedIds.includes(obj.id)
+            ) {
+              obj.onScale();
+            }
+          }
+          timeline.requestRenderAll();
+        });
+      }
+    }
+
     setState({
       duration: currentState.duration,
       trackItemsMap: currentState.trackItemsMap
